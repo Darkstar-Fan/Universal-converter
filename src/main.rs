@@ -12,36 +12,83 @@ use std::thread;
 enum Screen {
     MainMenu,
     GameCubeWiiMenu,
+    SwitchMenu,
+    VideoAudioMenu,
+    ImageMenu,
 }
 
 #[derive(Clone, Copy)]
-enum GameConversion {
+enum ConversionTask {
+    // GameCube & Wii
     WbfsToIso,
     WbfsToRvz,
     IsoToRvz,
     RvzToIso,
-    GcmToIso,
     GcmToRvz,
+    GczWiaToRvz,
+    // Switch
+    XciToNsp,
+    NspToXci,
+    // Video & Audio (inkl. Switch nus3audio)
+    VideoToMp4,
+    VideoToMkv,
+    ToMp3,
+    ToWav,
+    ToFlac,
+    AudioToNus3Audio,
+    // Bilder (reines Rust!)
+    ImageToPng,
+    ImageToJpg,
+    ImageToWebp,
+    ImageToBmp,
 }
 
-impl GameConversion {
+impl ConversionTask {
     fn title(&self) -> &'static str {
         match self {
             Self::WbfsToIso => "WBFS -> ISO",
-            Self::WbfsToRvz => "WBFS -> RVZ (Direkt)",
+            Self::WbfsToRvz => "WBFS -> RVZ",
             Self::IsoToRvz => "ISO -> RVZ",
             Self::RvzToIso => "RVZ -> ISO",
-            Self::GcmToIso => "GCM -> ISO",
             Self::GcmToRvz => "GCM -> RVZ",
+            Self::GczWiaToRvz => "GCZ / WIA -> RVZ",
+
+            Self::XciToNsp => "Switch: XCI -> NSP",
+            Self::NspToXci => "Switch: NSP -> XCI",
+
+            Self::VideoToMp4 => "Video -> MP4",
+            Self::VideoToMkv => "Video -> MKV",
+            Self::ToMp3 => "Video / Audio -> MP3",
+            Self::ToWav => "Video / Audio -> WAV",
+            Self::ToFlac => "Video / Audio -> FLAC",
+            Self::AudioToNus3Audio => "Musik -> NUS3AUDIO (Switch)",
+
+            Self::ImageToPng => "Bild -> PNG",
+            Self::ImageToJpg => "Bild -> JPG",
+            Self::ImageToWebp => "Bild -> WEBP",
+            Self::ImageToBmp => "Bild -> BMP",
         }
     }
 
-    fn filter_extensions(&self) -> &'static [&'static str] {
+    fn extensions(&self) -> &'static [&'static str] {
         match self {
             Self::WbfsToIso | Self::WbfsToRvz => &["wbfs"],
             Self::IsoToRvz => &["iso"],
             Self::RvzToIso => &["rvz"],
-            Self::GcmToIso | Self::GcmToRvz => &["gcm"],
+            Self::GcmToRvz => &["gcm"],
+            Self::GczWiaToRvz => &["gcz", "wia"],
+
+            Self::XciToNsp => &["xci"],
+            Self::NspToXci => &["nsp"],
+
+            Self::VideoToMp4 | Self::VideoToMkv => &["mp4", "mkv", "avi", "webm", "mov", "flv"],
+            Self::ToMp3 | Self::ToWav | Self::ToFlac | Self::AudioToNus3Audio => {
+                &["mp3", "wav", "flac", "ogg", "m4a", "mp4", "mkv", "webm"]
+            }
+
+            Self::ImageToPng | Self::ImageToJpg | Self::ImageToWebp | Self::ImageToBmp => {
+                &["png", "jpg", "jpeg", "webp", "bmp", "ico"]
+            }
         }
     }
 }
@@ -59,7 +106,7 @@ impl Default for UniversalApp {
         Self {
             screen: Screen::MainMenu,
             bg_texture: None,
-            status: Arc::new(Mutex::new("Bereit.".to_string())),
+            status: Arc::new(Mutex::new("Bereit. Wähle eine Kategorie.".to_string())),
             is_running: Arc::new(Mutex::new(false)),
             bg_loaded_once: false,
         }
@@ -77,18 +124,17 @@ impl UniversalApp {
                 color_image,
                 egui::TextureOptions::LINEAR,
             ));
-            // Pfad merken, damit das Bild beim nächsten Programmstart noch da ist
             let _ = fs::write("bg_config.txt", path.to_string_lossy().as_bytes());
         }
     }
 
-    fn trigger_conversion(&self, ctx: &egui::Context, mode: GameConversion) {
+    fn trigger_task(&self, ctx: &egui::Context, task: ConversionTask) {
         if *self.is_running.lock().unwrap() {
             return;
         }
 
         let file = rfd::FileDialog::new()
-            .add_filter("Spieldatei", mode.filter_extensions())
+            .add_filter("Unterstützte Dateien", task.extensions())
             .pick_file();
 
         if let Some(input_path) = file {
@@ -97,10 +143,10 @@ impl UniversalApp {
             let ctx_clone = ctx.clone();
 
             *running_clone.lock().unwrap() = true;
-            *status_clone.lock().unwrap() = format!("Konvertiere {}...", mode.title());
+            *status_clone.lock().unwrap() = format!("Konvertiere: {} ...", task.title());
 
             thread::spawn(move || {
-                let res = perform_game_conversion(mode, &input_path);
+                let res = execute_task(task, &input_path);
                 *status_clone.lock().unwrap() = match res {
                     Ok(out) => format!("Fertig! Gespeichert unter:\n{}", out.display()),
                     Err(e) => format!("Fehler: {}", e),
@@ -112,9 +158,25 @@ impl UniversalApp {
     }
 }
 
+fn dark_button(text: &str, size: [f32; 2], accent: bool) -> egui::Button<'static> {
+    let fill = if accent {
+        egui::Color32::from_rgba_unmultiplied(35, 85, 185, 240)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(22, 26, 36, 240)
+    };
+    egui::Button::new(
+        egui::RichText::new(text.to_string())
+            .size(16.0)
+            .strong()
+            .color(egui::Color32::WHITE),
+    )
+    .fill(fill)
+    .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(110, 140, 210)))
+    .min_size(egui::vec2(size[0], size[1]))
+}
+
 impl eframe::App for UniversalApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Gespeichertes Hintergrundbild beim ersten Start laden
         if !self.bg_loaded_once {
             self.bg_loaded_once = true;
             if let Ok(saved_path) = fs::read_to_string("bg_config.txt") {
@@ -125,12 +187,11 @@ impl eframe::App for UniversalApp {
             }
         }
 
-        let panel_frame = egui::Frame::NONE.fill(egui::Color32::from_rgb(20, 22, 28));
+        let panel_frame = egui::Frame::NONE.fill(egui::Color32::from_rgb(18, 20, 26));
 
         egui::CentralPanel::default().frame(panel_frame).show(ctx, |ui| {
             let rect = ui.max_rect();
 
-            // Hintergrundbild zeichnen + leicht abdunkeln für gute Lesbarkeit
             if let Some(ref tex) = self.bg_texture {
                 ui.painter().image(
                     tex.id(),
@@ -138,26 +199,26 @@ impl eframe::App for UniversalApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
-                ui.painter().rect_filled(
-                    rect,
-                    0.0,
-                    egui::Color32::from_black_alpha(150),
-                );
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(145));
             }
 
-            ui.add_space(16.0);
+            ui.add_space(14.0);
 
-            // Obere Leiste mit Hintergrundbild-Button
+            // Obere Navigationsleiste
             ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                if self.screen == Screen::GameCubeWiiMenu {
-                    if ui.button("<- Zurück zum Hauptmenü").clicked() {
+                ui.add_space(14.0);
+                if self.screen != Screen::MainMenu {
+                    if ui.add(dark_button("<- Hauptmenü", [140.0, 32.0], false)).clicked() {
                         self.screen = Screen::MainMenu;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(16.0);
-                    if ui.button("Hintergrundbild wählen...").clicked() {
+                    ui.add_space(14.0);
+                    if ui
+                        .add(dark_button("Hintergrundbild...", [165.0, 32.0], false))
+                        .clicked()
+                    {
                         if let Some(img_path) = rfd::FileDialog::new()
                             .add_filter("Bilder", &["png", "jpg", "jpeg", "webp"])
                             .pick_file()
@@ -168,8 +229,7 @@ impl eframe::App for UniversalApp {
                 });
             });
 
-            ui.add_space(20.0);
-
+            ui.add_space(18.0);
             let running = *self.is_running.lock().unwrap();
 
             match self.screen {
@@ -178,146 +238,310 @@ impl eframe::App for UniversalApp {
                         ui.heading(
                             egui::RichText::new("Universal Konverter")
                                 .size(28.0)
+                                .strong()
                                 .color(egui::Color32::WHITE),
                         );
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new("Wähle eine Kategorie aus:")
-                                .color(egui::Color32::LIGHT_GRAY),
-                        );
-                        ui.add_space(35.0);
+                        ui.add_space(24.0);
 
-                        let main_btn = egui::Button::new(
-                            egui::RichText::new("Convert GameCube / Wii Files")
-                                .size(18.0)
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgba_unmultiplied(45, 95, 190, 225))
-                        .min_size(egui::vec2(320.0, 56.0));
+                        egui::Grid::new("main_grid")
+                            .spacing([18.0, 16.0])
+                            .show(ui, |ui| {
+                                if ui
+                                    .add(dark_button("GameCube / Wii Files", [240.0, 56.0], true))
+                                    .clicked()
+                                {
+                                    self.screen = Screen::GameCubeWiiMenu;
+                                }
+                                if ui
+                                    .add(dark_button("Nintendo Switch (XCI / NSP)", [240.0, 56.0], true))
+                                    .clicked()
+                                {
+                                    self.screen = Screen::SwitchMenu;
+                                }
+                                ui.end_row();
 
-                        if ui.add(main_btn).clicked() {
-                            self.screen = Screen::GameCubeWiiMenu;
-                        }
+                                if ui
+                                    .add(dark_button("Videos & Musik (inkl. NUS3)", [240.0, 56.0], true))
+                                    .clicked()
+                                {
+                                    self.screen = Screen::VideoAudioMenu;
+                                }
+                                if ui
+                                    .add(dark_button("Bilder (PNG / JPG / WEBP)", [240.0, 56.0], true))
+                                    .clicked()
+                                {
+                                    self.screen = Screen::ImageMenu;
+                                }
+                                ui.end_row();
+                            });
                     });
                 }
 
                 Screen::GameCubeWiiMenu => {
-                    ui.vertical_centered(|ui| {
-                        ui.heading(
-                            egui::RichText::new("GameCube & Wii Konverter")
-                                .size(24.0)
-                                .color(egui::Color32::WHITE),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("Klicke auf ein Format, um die Datei auszuwählen:")
-                                .color(egui::Color32::LIGHT_GRAY),
-                        );
-                        ui.add_space(22.0);
-
-                        let buttons = [
-                            GameConversion::WbfsToIso,
-                            GameConversion::WbfsToRvz,
-                            GameConversion::IsoToRvz,
-                            GameConversion::RvzToIso,
-                            GameConversion::GcmToIso,
-                            GameConversion::GcmToRvz,
-                        ];
-
-                        // 2 Spalten x 3 Reihen = 6 große Buttons
-                        egui::Grid::new("format_grid")
-                            .spacing([18.0, 14.0])
-                            .show(ui, |ui| {
-                                for (i, mode) in buttons.iter().enumerate() {
-                                    let btn = egui::Button::new(
-                                        egui::RichText::new(mode.title())
-                                            .size(16.0)
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(egui::Color32::from_rgba_unmultiplied(35, 42, 58, 230))
-                                    .min_size(egui::vec2(210.0, 46.0));
-
-                                    if ui.add_enabled(!running, btn).clicked() {
-                                        self.trigger_conversion(ctx, *mode);
-                                    }
-
-                                    if i % 2 == 1 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                    });
-                }
-            }
-
-            // Statusanzeige unten
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.add_space(16.0);
-                let status_text = self.status.lock().unwrap().clone();
-                ui.label(
-                    egui::RichText::new(status_text)
-                        .size(14.0)
-                        .color(egui::Color32::from_rgb(160, 230, 170)),
-                );
-            });
-        });
-    }
+                    self.render_task_grid(
+                        ui,
+                        ctx,
+                        running,
+                        "GameCube & Wii Konverter",
+&[
+ConversionTask::WbfsToIso,
+ConversionTask::WbfsToRvz,
+ConversionTask::IsoToRvz,
+ConversionTask::RvzToIso,
+ConversionTask::GcmToRvz,
+ConversionTask::GczWiaToRvz,
+],
+);
 }
-
-fn perform_game_conversion(mode: GameConversion, input: &Path) -> Result<PathBuf, String> {
-    match mode {
-        GameConversion::WbfsToIso => {
-            let out = input.with_extension("iso");
+Screen::SwitchMenu => {
+self.render_task_grid(
+ui,
+ctx,
+running,
+"Nintendo Switch Konverter",
+&[ConversionTask::XciToNsp, ConversionTask::NspToXci],
+);
+}
+Screen::VideoAudioMenu => {
+self.render_task_grid(
+ui,
+ctx,
+running,
+"Video & Musik Konverter",
+&[
+ConversionTask::VideoToMp4,
+ConversionTask::VideoToMkv,
+ConversionTask::ToMp3,
+ConversionTask::ToWav,
+ConversionTask::ToFlac,
+ConversionTask::AudioToNus3Audio,
+],
+);
+}
+Screen::ImageMenu => {
+self.render_task_grid(
+ui,
+ctx,
+running,
+"Bild-Konverter (Ohne Zusatztools)",
+&[
+ConversionTask::ImageToPng,
+ConversionTask::ImageToJpg,
+ConversionTask::ImageToWebp,
+ConversionTask::ImageToBmp,
+],
+);
+}
+}
+// Gut lesbare dunkle Status-Box unten
+ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+ui.add_space(14.0);
+let status_text = self.status.lock().unwrap().clone();
+egui::Frame::NONE
+.fill(egui::Color32::from_rgba_unmultiplied(15, 18, 25, 235))
+.corner_radius(8.0)
+.inner_margin(egui::Margin::symmetric(16, 8))
+.show(ui, |ui| {
+ui.label(
+egui::RichText::new(status_text)
+.size(14.0)
+.strong()
+.color(egui::Color32::from_rgb(130, 245, 155)),
+);
+});
+});
+});
+}
+}
+impl UniversalApp {
+fn render_task_grid(
+&self,
+ui: &mut egui::Ui,
+ctx: &egui::Context,
+running: bool,
+heading: &str,
+tasks: &[ConversionTask],
+) {
+ui.vertical_centered(|ui| {
+ui.heading(
+egui::RichText::new(heading)
+.size(23.0)
+.strong()
+.color(egui::Color32::WHITE),
+);
+ui.add_space(18.0);
+egui::Grid::new(heading)
+.spacing([18.0, 14.0])
+.show(ui, |ui| {
+for (i, task) in tasks.iter().enumerate() {
+if ui
+.add_enabled(!running, dark_button(task.title(), [235.0, 46.0], false))
+.clicked()
+{
+self.trigger_task(ctx, *task);
+}
+if i % 2 == 1 {
+ui.end_row();
+}
+}
+});
+});
+}
+}
+fn execute_task(task: ConversionTask, input: &Path) -> Result<PathBuf, String> {
+let in_str = input.to_str().ok_or("Ungültiger Dateipfad")?;
+match task {
+// GameCube & Wii
+ConversionTask::WbfsToIso => {
+let out = input.with_extension("iso");
 convert_wbfs_to_iso(input, &out)?;
 Ok(out)
 }
-GameConversion::WbfsToRvz => {
+ConversionTask::WbfsToRvz => {
 let temp_iso = input.with_extension("temp_convert.iso");
 let out_rvz = input.with_extension("rvz");
 convert_wbfs_to_iso(input, &temp_iso)?;
-let res = run_dolphin_tool(&temp_iso, &out_rvz, "rvz");
-let _ = fs::remove_file(&temp_iso); // Temporäre ISO wieder löschen
+let res = run_cmd(
+"DolphinTool.exe",
+&[
+"convert",
+"-i",
+temp_iso.to_str().unwrap(),
+"-o",
+out_rvz.to_str().unwrap(),
+"-f",
+"rvz",
+"-c",
+"zstd",
+"-l",
+"5",
+],
+"DolphinTool.exe fehlt im Programmordner!",
+);
+let _ = fs::remove_file(&temp_iso);
 res?;
 Ok(out_rvz)
 }
-GameConversion::IsoToRvz | GameConversion::GcmToRvz => {
+ConversionTask::IsoToRvz | ConversionTask::GcmToRvz | ConversionTask::GczWiaToRvz => {
 let out = input.with_extension("rvz");
-run_dolphin_tool(input, &out, "rvz")?;
+run_cmd(
+"DolphinTool.exe",
+&[
+"convert",
+"-i",
+in_str,
+"-o",
+out.to_str().unwrap(),
+"-f",
+"rvz",
+"-c",
+"zstd",
+"-l",
+"5",
+],
+"DolphinTool.exe fehlt im Programmordner!",
+)?;
 Ok(out)
 }
-GameConversion::RvzToIso => {
+ConversionTask::RvzToIso => {
 let out = input.with_extension("iso");
-run_dolphin_tool(input, &out, "iso")?;
+run_cmd(
+"DolphinTool.exe",
+&["convert", "-i", in_str, "-o", out.to_str().unwrap(), "-f", "iso"],
+"DolphinTool.exe fehlt im Programmordner!",
+)?;
 Ok(out)
 }
-GameConversion::GcmToIso => {
-let out = input.with_extension("iso");
-fs::copy(input, &out).map_err(|e| format!("Kopieren fehlgeschlagen: {}", e))?;
+// Nintendo Switch
+ConversionTask::XciToNsp => {
+let out = input.with_extension("nsp");
+run_cmd(
+"4nxci.exe",
+&[in_str],
+"4nxci.exe (inkl. prod.keys) fehlt im Programmordner!",
+)?;
+Ok(out)
+}
+ConversionTask::NspToXci => {
+let out = input.with_extension("xci");
+run_cmd(
+"squirrel.exe",
+&["-b", "xci", "-o", ".", in_str],
+"squirrel.exe (NSC_BUILDER) fehlt im Programmordner!",
+)?;
+Ok(out)
+}
+// Video & Audio via FFmpeg
+ConversionTask::VideoToMp4
+| ConversionTask::VideoToMkv
+| ConversionTask::ToMp3
+| ConversionTask::ToWav
+| ConversionTask::ToFlac => {
+let ext = match task {
+ConversionTask::VideoToMp4 => "mp4",
+ConversionTask::VideoToMkv => "mkv",
+ConversionTask::ToMp3 => "mp3",
+ConversionTask::ToWav => "wav",
+ConversionTask::ToFlac => "flac",
+_ => unreachable!(),
+};
+let out = input.with_extension(ext);
+run_cmd(
+"ffmpeg.exe",
+&["-i", in_str, "-y", out.to_str().unwrap()],
+"ffmpeg.exe fehlt im Programmordner!",
+)?;
+Ok(out)
+}
+// Switch Musik-Mod (.nus3audio) über FFmpeg -> WAV -> nus3audio.exe
+ConversionTask::AudioToNus3Audio => {
+let temp_wav = input.with_extension("temp_nus.wav");
+let out_nus = input.with_extension("nus3audio");
+run_cmd(
+"ffmpeg.exe",
+&["-i", in_str, "-ar", "48000", "-ac", "2", "-y", temp_wav.to_str().unwrap()],
+"ffmpeg.exe fehlt im Programmordner!",
+)?;
+let res = run_cmd(
+"nus3audio.exe",
+&["-n", "-w", out_nus.to_str().unwrap(), temp_wav.to_str().unwrap()],
+"nus3audio.exe fehlt im Programmordner!",
+);
+let _ = fs::remove_file(&temp_wav);
+res?;
+Ok(out_nus)
+}
+// Bilder (komplett in reinem Rust ohne externe Tools)
+ConversionTask::ImageToPng
+| ConversionTask::ImageToJpg
+| ConversionTask::ImageToWebp
+| ConversionTask::ImageToBmp => {
+let ext = match task {
+ConversionTask::ImageToPng => "png",
+ConversionTask::ImageToJpg => "jpg",
+ConversionTask::ImageToWebp => "webp",
+ConversionTask::ImageToBmp => "bmp",
+_ => unreachable!(),
+};
+let out = input.with_extension(ext);
+let img = image::open(input).map_err(|e| format!("Bildfehler: {}", e))?;
+img.save(&out)
+.map_err(|e| format!("Speicherfehler: {}", e))?;
 Ok(out)
 }
 }
 }
-fn run_dolphin_tool(input: &Path, output: &Path, format: &str) -> Result<(), String> {
-let in_str = input.to_str().ok_or("Ungültiger Eingabepfad")?;
-let out_str = output.to_str().ok_or("Ungültiger Zielpfad")?;
-let mut args = vec!["convert", "-i", in_str, "-o", out_str, "-f", format];
-if format == "rvz" {
-args.extend_from_slice(&["-c", "zstd", "-l", "5"]);
-}
-let status = Command::new("DolphinTool.exe")
-.args(&args)
+fn run_cmd(tool: &str, args: &[&str], missing_msg: &str) -> Result<(), String> {
+let status = Command::new(tool)
+.args(args)
 .status()
-.map_err(|_| {
-"DolphinTool.exe nicht gefunden! Bitte kopiere sie aus deinem Dolphin-Ordner neben diese EXE."
-.to_string()
-})?;
+.map_err(|_| missing_msg.to_string())?;
 if status.success() {
 Ok(())
 } else {
-Err("DolphinTool.exe konnte die Datei nicht umwandeln.".to_string())
+Err(format!("{} hat einen Fehler gemeldet.", tool))
 }
 }
-// Eingebauter WBFS -> ISO Konverter in reinem Rust
 fn convert_wbfs_to_iso(wbfs_path: &Path, iso_path: &Path) -> Result<(), String> {
 let mut reader = BufReader::new(
 File::open(wbfs_path).map_err(|e| format!("WBFS konnte nicht geöffnet werden: {}", e))?,
@@ -329,20 +553,12 @@ reader
 if &header[0..4] != b"WBFS" {
 return Err("Keine gültige WBFS-Datei.".to_string());
 }
-let hd_sec_sz_s = header[8];
-let wbfs_sec_sz_s = header[9];
-let hd_sec_sz = 1u64 << hd_sec_sz_s;
-let wbfs_sec_sz = 1u64 << wbfs_sec_sz_s;
-// Disc-Tabelle im ersten WBFS-Sektor auslesen
-let disc_info_offset = hd_sec_sz;
+let hd_sec_sz = 1u64 << header[8];
+let wbfs_sec_sz = 1u64 << header[9];
 reader
-.seek(SeekFrom::Start(disc_info_offset))
+.seek(SeekFrom::Start(hd_sec_sz + 256))
 .map_err(|e| e.to_string())?;
-// 256 Bytes Disc-Header überspringen, danach folgt die wlba_table (u16 Big-Endian)
-reader
-.seek(SeekFrom::Current(256))
-.map_err(|e| e.to_string())?;
-let wii_iso_size: u64 = 4_699_979_776; // Standard Single-Layer Wii ISO
+let wii_iso_size: u64 = 4_699_979_776;
 let total_blocks = ((wii_iso_size + wbfs_sec_sz - 1) / wbfs_sec_sz) as usize;
 let mut table_bytes = vec![0u8; total_blocks * 2];
 reader
@@ -380,7 +596,7 @@ Ok(())
 }
 fn main() -> eframe::Result<()> {
 let options = eframe::NativeOptions {
-viewport: egui::ViewportBuilder::default().with_inner_size([560.0, 380.0]),
+viewport: egui::ViewportBuilder::default().with_inner_size([600.0, 410.0]),
 ..Default::default()
 };
 eframe::run_native(
