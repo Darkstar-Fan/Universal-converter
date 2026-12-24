@@ -1,0 +1,20 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Kompilieren
+        run: cargo build --release
+      - name: EXE hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: Universal-Konverter-Windows
+          path: target/release/universal_converter.exe
