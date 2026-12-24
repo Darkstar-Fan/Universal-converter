@@ -1,0 +1,9 @@
+[package]
+name = "universal_converter"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+eframe = "0.31"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
